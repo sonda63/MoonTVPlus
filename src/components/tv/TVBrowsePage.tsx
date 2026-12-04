@@ -1,720 +1,137 @@
 'use client';
 
-import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  CornerDownLeft,
-  Home,
-  Menu,
-  Power,
-  RotateCcw,
-} from 'lucide-react';
-import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
-import { twMerge } from 'tailwind-merge';
+import { Loader2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 
-import { fireTVRemoteKey } from '@/lib/tv-remote-core';
+import { processImageUrl } from '@/lib/utils';
 
-const focusableSelector = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(',');
+import TVLayout from './TVLayout';
+import TVRow from './TVRow';
+import { TVItem, TVSection } from './types';
 
-// webOS WebView / older TV browsers may expose remote arrow keys through
-// keyCode/which (or Up/Down) instead of the standard ArrowUp/ArrowDown key.
-function getTVArrowDirection(
-  event: KeyboardEvent
-): 'up' | 'down' | 'left' | 'right' | null {
-  const key = event.key || event.code;
-  switch (key) {
-    case 'ArrowUp':
-    case 'Up':
-      return 'up';
-    case 'ArrowDown':
-    case 'Down':
-      return 'down';
-    case 'ArrowLeft':
-    case 'Left':
-      return 'left';
-    case 'ArrowRight':
-    case 'Right':
-      return 'right';
-    default:
-      break;
-  }
-
-  switch (event.keyCode || event.which) {
-    case 38:
-      return 'up';
-    case 40:
-      return 'down';
-    case 37:
-      return 'left';
-    case 39:
-      return 'right';
-    default:
-      return null;
-  }
-}
-
-function isVisible(element: HTMLElement) {
-  const rect = element.getBoundingClientRect();
-  const style = window.getComputedStyle(element);
-  return (
-    rect.width > 0 &&
-    rect.height > 0 &&
-    style.visibility !== 'hidden' &&
-    style.display !== 'none'
+async function loadDouban(
+  kind: 'movie' | 'tv',
+  tag: string,
+  type: TVItem['type']
+): Promise<TVItem[]> {
+  const res = await fetch(
+    `/api/douban?type=${kind}&tag=${encodeURIComponent(tag)}&pageSize=12`,
+    { cache: 'no-store' }
   );
+  if (!res.ok) throw new Error('load failed');
+  const data = await res.json();
+  return (data.list || []).map((item: TVItem) => ({ ...item, type }));
 }
 
-function getScopedFocusableElements() {
-  const scope = document.querySelector<HTMLElement>(
-    '[data-tv-focus-scope="active"]'
-  );
-  if (scope) {
-    return Array.from(scope.querySelectorAll<HTMLElement>(focusableSelector))
-      .filter((element) => !element.closest('[data-tv-remote]'))
-      .filter((element) => !element.closest('[data-tv-no-focus="true"]'))
-      .filter(isVisible);
-  }
-
-  return null;
-}
-
-function getFocusableElements() {
-  const scopedElements = getScopedFocusableElements();
-  if (scopedElements) {
-    return Array.from(
-      new Set([...getTopNavigationElements(), ...scopedElements])
-    );
-  }
-
-  return Array.from(document.querySelectorAll<HTMLElement>(focusableSelector))
-    .filter((element) => !element.closest('[data-tv-remote]'))
-    .filter((element) => !element.closest('[data-tv-no-focus="true"]'))
-    .filter(isVisible);
-}
-
-function getScrollableParent(element: HTMLElement) {
-  let current = element.parentElement;
-  while (current && current !== document.body) {
-    const style = window.getComputedStyle(current);
-    const canScrollY =
-      /(auto|scroll)/.test(style.overflowY) &&
-      current.scrollHeight > current.clientHeight;
-    const canScrollX =
-      /(auto|scroll)/.test(style.overflowX) &&
-      current.scrollWidth > current.clientWidth;
-    if (canScrollY || canScrollX) return current;
-    current = current.parentElement;
-  }
-  return null;
-}
-
-function scrollIntoScrollableParent(element: HTMLElement) {
-  const parent = getScrollableParent(element);
-  if (!parent) return false;
-
-  const elementRect = element.getBoundingClientRect();
-  const parentRect = parent.getBoundingClientRect();
-  const padding = 16;
-
-  if (elementRect.top < parentRect.top + padding) {
-    parent.scrollBy({
-      top: elementRect.top - parentRect.top - padding,
-      behavior: 'smooth',
-    });
-  } else if (elementRect.bottom > parentRect.bottom - padding) {
-    parent.scrollBy({
-      top: elementRect.bottom - parentRect.bottom + padding,
-      behavior: 'smooth',
-    });
-  }
-
-  if (elementRect.left < parentRect.left + padding) {
-    parent.scrollBy({
-      left: elementRect.left - parentRect.left - padding,
-      behavior: 'smooth',
-    });
-  } else if (elementRect.right > parentRect.right - padding) {
-    parent.scrollBy({
-      left: elementRect.right - parentRect.right + padding,
-      behavior: 'smooth',
-    });
-  }
-
-  return true;
-}
-
-function isTopNavigationElement(element: HTMLElement) {
-  return Boolean(element.closest('header'));
-}
-
-function getTopNavigationElements() {
-  const header = document.querySelector<HTMLElement>('header');
-  if (!header) return [];
-
-  return Array.from(header.querySelectorAll<HTMLElement>(focusableSelector))
-    .filter((element) => !element.closest('[data-tv-no-focus="true"]'))
-    .filter(isVisible);
-}
-
-function getContentFocusableElements() {
-  const scopedElements = getScopedFocusableElements();
-  if (scopedElements)
-    return scopedElements.filter(
-      (element) => element.dataset.tvFocusExplicit !== 'true'
-    );
-
-  return Array.from(document.querySelectorAll<HTMLElement>(focusableSelector))
-    .filter((element) => !element.closest('header'))
-    .filter((element) => !element.closest('[data-tv-remote]'))
-    .filter((element) => !element.closest('[data-tv-no-focus="true"]'))
-    .filter((element) => element.dataset.tvFocusExplicit !== 'true')
-    .filter(isVisible);
-}
-
-function focusNearestTopNavigationElement(active: HTMLElement) {
-  const topNavigationElements = getTopNavigationElements();
-  if (topNavigationElements.length === 0) return false;
-
-  const pathname = window.location.pathname;
-  const activeNavigationElement = topNavigationElements.find((element) => {
-    if (!(element instanceof HTMLAnchorElement)) return false;
-    const href = element.getAttribute('href');
-    if (!href) return false;
-    return href === '/tv'
-      ? pathname === '/tv'
-      : pathname === href || pathname.startsWith(`${href}/`);
-  });
-
-  if (activeNavigationElement) {
-    focusElement(activeNavigationElement);
-    return true;
-  }
-
-  const activeRect = active.getBoundingClientRect();
-  const activeCenterX = activeRect.left + activeRect.width / 2;
-  const bestNavigationElement =
-    topNavigationElements.reduce<HTMLElement | null>((best, element) => {
-      if (!best) return element;
-      const rect = element.getBoundingClientRect();
-      const bestRect = best.getBoundingClientRect();
-      const distance = Math.abs(rect.left + rect.width / 2 - activeCenterX);
-      const bestDistance = Math.abs(
-        bestRect.left + bestRect.width / 2 - activeCenterX
-      );
-      return distance < bestDistance ? element : best;
-    }, null);
-
-  if (!bestNavigationElement) return false;
-  focusElement(bestNavigationElement);
-  return true;
-}
-
-function moveTopNavigationFocus(
-  active: HTMLElement,
-  direction: 'left' | 'right'
-) {
-  const topNavigationElements = getTopNavigationElements();
-  const currentIndex = topNavigationElements.indexOf(active);
-  if (currentIndex === -1) return false;
-
-  const nextIndex =
-    direction === 'right'
-      ? Math.min(currentIndex + 1, topNavigationElements.length - 1)
-      : Math.max(currentIndex - 1, 0);
-
-  if (nextIndex === currentIndex) return true;
-
-  focusElement(topNavigationElements[nextIndex]);
-  return true;
-}
-
-function moveHorizontalRowFocus(
-  active: HTMLElement,
-  direction: 'left' | 'right'
-) {
-  const row = active.closest<HTMLElement>('[data-tv-focus-row="horizontal"]');
-  if (!row) return false;
-
-  const rowElements = Array.from(
-    row.querySelectorAll<HTMLElement>(focusableSelector)
-  )
-    .filter((element) => !element.closest('[data-tv-no-focus="true"]'))
-    .filter(
-      (element) =>
-        element === active || element.dataset.tvFocusExplicit !== 'true'
-    )
-    .filter(isVisible);
-  const currentIndex = rowElements.indexOf(active);
-  if (currentIndex === -1) return false;
-
-  const nextIndex =
-    direction === 'right'
-      ? Math.min(currentIndex + 1, rowElements.length - 1)
-      : Math.max(currentIndex - 1, 0);
-
-  if (nextIndex === currentIndex) return true;
-
-  focusElement(rowElements[nextIndex]);
-  return true;
-}
-
-function focusElement(element: HTMLElement) {
-  element.focus({ preventScroll: true });
-
-  const isInFixedChrome = Boolean(
-    element.closest(
-      'header, [data-tv-remote], [data-tv-player-control], [data-tv-player-root]'
-    )
-  );
-
-  // 播放页浮层是 fixed/absolute，不能 scrollIntoView，否则会把全屏播放器滚出视口。
-  if (!isInFixedChrome) {
-    element.scrollIntoView({
-      block: 'nearest',
-      inline: 'nearest',
-      behavior: 'smooth',
-    });
-    window.requestAnimationFrame(() => {
-      const rect = element.getBoundingClientRect();
-      const header = document.querySelector('header');
-      const safeTop = header ? header.getBoundingClientRect().bottom + 24 : 24;
-      const safeBottom = window.innerHeight - 96;
-
-      if (rect.top < safeTop) {
-        window.scrollBy({ top: rect.top - safeTop, behavior: 'smooth' });
-      } else if (rect.bottom > safeBottom) {
-        window.scrollBy({ top: rect.bottom - safeBottom, behavior: 'smooth' });
-      }
-    });
-  } else {
-    scrollIntoScrollableParent(element);
-  }
-}
-
-function moveSpatialFocus(
-  direction: 'up' | 'down' | 'left' | 'right',
-  lastFocused?: HTMLElement | null
-) {
-  const elements = getFocusableElements();
-  if (elements.length === 0) return;
-
-  const active =
-    document.activeElement instanceof HTMLElement &&
-    !document.activeElement.closest('[data-tv-remote]')
-      ? document.activeElement
-      : lastFocused && document.body.contains(lastFocused)
-      ? lastFocused
-      : null;
-
-  if (!active || !elements.includes(active)) {
-    const first = elements.find(
-      (element) => element.dataset.tvFocusExplicit !== 'true'
-    );
-    if (first) focusElement(first);
-    return;
-  }
-
-  // 页面指定的相邻按钮优先于按距离选择，避免跳过偏离当前列的操作。
-  const targetSelector = active.getAttribute(`data-tv-focus-${direction}`);
-  if (targetSelector) {
-    const target = document.querySelector<HTMLElement>(targetSelector);
-    if (target && elements.includes(target)) {
-      focusElement(target);
-      return;
-    }
-  }
-
-  if (
-    (direction === 'left' || direction === 'right') &&
-    isTopNavigationElement(active)
-  ) {
-    if (moveTopNavigationFocus(active, direction)) return;
-  }
-
-  if (direction === 'left' || direction === 'right') {
-    if (moveHorizontalRowFocus(active, direction)) return;
-  }
-
-  if (direction === 'down' && isTopNavigationElement(active)) {
-    const contentElements = getContentFocusableElements();
-    const firstContentElement =
-      contentElements.find((element) =>
-        element.closest('[data-tv-focus-row="horizontal"]')
-      ) || contentElements[0];
-    if (firstContentElement) {
-      focusElement(firstContentElement);
-      return;
-    }
-  }
-
-  if (direction === 'up' && !isTopNavigationElement(active)) {
-    const activeRect = active.getBoundingClientRect();
-    const activeCenterY = activeRect.top + activeRect.height / 2;
-    const hasContentAbove = getContentFocusableElements().some((element) => {
-      if (element === active) return false;
-      const rect = element.getBoundingClientRect();
-      return rect.top + rect.height / 2 < activeCenterY - 8;
-    });
-
-    if (!hasContentAbove) {
-      if (focusNearestTopNavigationElement(active)) return;
-    }
-  }
-
-  const current = active.getBoundingClientRect();
-  const cx = current.left + current.width / 2;
-  const cy = current.top + current.height / 2;
-
-  const candidates: Array<{ element: HTMLElement; score: number }> = [];
-
-  for (const element of elements) {
-    if (element === active || element.dataset.tvFocusExplicit === 'true')
-      continue;
-    const rect = element.getBoundingClientRect();
-    const tx = rect.left + rect.width / 2;
-    const ty = rect.top + rect.height / 2;
-    const dx = tx - cx;
-    const dy = ty - cy;
-
-    const inDirection =
-      direction === 'right'
-        ? dx > 8 && Math.abs(dx) >= Math.abs(dy) * 0.25
-        : direction === 'left'
-        ? dx < -8 && Math.abs(dx) >= Math.abs(dy) * 0.25
-        : direction === 'down'
-        ? dy > 8 && Math.abs(dy) >= Math.abs(dx) * 0.25
-        : dy < -8 && Math.abs(dy) >= Math.abs(dx) * 0.25;
-
-    if (!inDirection) continue;
-
-    const primary =
-      direction === 'left' || direction === 'right'
-        ? Math.abs(dx)
-        : Math.abs(dy);
-    const secondary =
-      direction === 'left' || direction === 'right'
-        ? Math.abs(dy)
-        : Math.abs(dx);
-    const score = primary + secondary * 2.4;
-
-    candidates.push({ element, score });
-  }
-
-  let eligibleCandidates = candidates;
-  if (direction === 'up' && !isTopNavigationElement(active)) {
-    const contentCandidates = candidates.filter(
-      ({ element }) => !isTopNavigationElement(element)
-    );
-    if (contentCandidates.length > 0) {
-      eligibleCandidates = contentCandidates;
-    }
-  }
-
-  const best = eligibleCandidates.reduce<{
-    element: HTMLElement;
-    score: number;
-  } | null>(
-    (currentBest, candidate) =>
-      !currentBest || candidate.score < currentBest.score
-        ? candidate
-        : currentBest,
-    null
-  );
-
-  if (best) focusElement(best.element);
-}
-
-function activateFocused() {
-  const active = document.activeElement;
-  if (active instanceof HTMLElement && !active.closest('[data-tv-remote]')) {
-    active.click();
-  }
-}
-
-function RemoteButton({
-  label,
-  onClick,
-  onRepeat,
-  repeatable = false,
-  className = '',
-  children,
+export default function TVBrowsePage({
+  title,
+  subtitle,
+  heroTitle,
+  heroSubtitle,
+  sections,
 }: {
-  label: string;
-  onClick: () => void;
-  onRepeat?: () => void;
-  repeatable?: boolean;
-  className?: string;
-  children: React.ReactNode;
+  title: string;
+  subtitle: string;
+  heroTitle?: string;
+  heroSubtitle?: string;
+  sections: Array<{
+    title: string;
+    subtitle?: string;
+    kind: 'movie' | 'tv';
+    tag: string;
+    type: TVItem['type'];
+    href?: string;
+  }>;
 }) {
-  const delayRef = useRef<number | null>(null);
-  const intervalRef = useRef<number | null>(null);
-
-  const clearRepeat = () => {
-    if (delayRef.current) window.clearTimeout(delayRef.current);
-    if (intervalRef.current) window.clearInterval(intervalRef.current);
-    delayRef.current = null;
-    intervalRef.current = null;
-  };
-
-  useEffect(() => clearRepeat, []);
-
-  return (
-    <button
-      type='button'
-      aria-label={label}
-      title={label}
-      onClick={() => {
-        if (!repeatable) onClick();
-      }}
-      onPointerDown={(event) => {
-        event.preventDefault();
-        if (!repeatable) return;
-        onClick();
-        clearRepeat();
-        delayRef.current = window.setTimeout(() => {
-          intervalRef.current = window.setInterval(onRepeat || onClick, 130);
-        }, 360);
-      }}
-      onPointerUp={clearRepeat}
-      onPointerCancel={clearRepeat}
-      onPointerLeave={clearRepeat}
-      onMouseDown={(event) => event.preventDefault()}
-      className={twMerge(
-        'flex cursor-pointer items-center justify-center rounded-lg border border-white/[0.08] bg-[#232325] text-[#ededed] outline-none transition-colors duration-150 hover:bg-white/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white',
-        className
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-export default function TVVirtualRemote() {
-  const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const lastFocusedRef = useRef<HTMLElement | null>(null);
+  const [rows, setRows] = useState<TVSection[]>([]);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        !target.closest('[data-tv-remote]')
-      ) {
-        lastFocusedRef.current = target;
-      }
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'F1') {
-        event.preventDefault();
-        setOpen((value) => !value);
-        return;
-      }
-
-      if (event.defaultPrevented) return;
-
-      // 观看记录菜单自行处理方向、确认和返回，避免焦点跳到菜单外。
-      if (document.querySelector('[data-tv-record-menu]')) return;
-
-      const arrowDirection = getTVArrowDirection(event);
-      if (arrowDirection) {
-        // 菜单隐藏时，方向键由播放页处理唤出菜单、快进或换台。
-        const playerRoot = document.querySelector<HTMLElement>(
-          '[data-tv-player-root]'
-        );
-        if (playerRoot?.dataset.tvControlsOpen === 'false') return;
-
-        // 播放页选集弹窗有自己的方向键导航和焦点陷阱；
-        // 这里如果也执行全局空间焦点移动，会导致一次按键移动两格。
-        if (document.querySelector('[data-tv-episode-panel]')) {
-          return;
+    let alive = true;
+    Promise.allSettled(
+      sections.map(async (section) => ({
+        title: section.title,
+        subtitle: section.subtitle,
+        href: section.href,
+        items: await loadDouban(section.kind, section.tag, section.type),
+      }))
+    ).then((results) => {
+      if (!alive) return;
+      const next = results.reduce<TVSection[]>((acc, result) => {
+        if (result.status === 'fulfilled' && result.value.items.length > 0) {
+          acc.push(result.value);
         }
-
-        const active = document.activeElement;
-        if (
-          active instanceof HTMLElement &&
-          active.closest('[data-tv-danmaku-settings]')
-        ) {
-          return;
-        }
-
-        if (
-          active instanceof HTMLInputElement &&
-          active.type === 'range' &&
-          active.closest('[data-tv-danmaku-settings]')
-        ) {
-          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            return;
-          }
-        }
-
-        if (
-          active instanceof HTMLInputElement &&
-          active.type === 'range' &&
-          active.closest('[data-tv-no-focus="true"]')
-        ) {
-          return;
-        }
-
-        event.preventDefault();
-        moveSpatialFocus(arrowDirection, lastFocusedRef.current);
-        return;
-      }
-
-      if (event.key === 'Enter') {
-        const playerRoot = document.querySelector<HTMLElement>(
-          '[data-tv-player-root]'
-        );
-        if (playerRoot?.dataset.tvControlsOpen === 'false') {
-          return;
-        }
-
-        const active = document.activeElement;
-        if (
-          active instanceof HTMLElement &&
-          !active.closest('input, textarea, select') &&
-          !active.closest('[data-tv-remote]')
-        ) {
-          event.preventDefault();
-          activateFocused();
-        }
-        return;
-      }
-
-      if (event.key === 'Escape') {
-        const path = window.location.pathname;
-        const playerPage = path === '/tv/play' || path === '/tv/live/play';
-        // 播放页需要优先用返回键关闭选集/频道面板，不能被全局遥控器直接 history.back。
-        if (!playerPage) {
-          event.preventDefault();
-          window.history.back();
-        }
-        return;
-      }
-
-      if (event.key === 'Home') {
-        event.preventDefault();
-        router.push('/tv');
-      }
-    };
-
-    document.addEventListener('focusin', onFocusIn);
-    window.addEventListener('keydown', onKeyDown, true);
+        return acc;
+      }, []);
+      setRows(next);
+      setLoading(false);
+    });
     return () => {
-      document.removeEventListener('focusin', onFocusIn);
-      window.removeEventListener('keydown', onKeyDown, true);
+      alive = false;
     };
-  }, [router]);
+  }, [sections]);
 
-  if (!open) return null;
+  const featured = (rows[0]?.items || [])
+    .filter((item) => item.poster)
+    .slice(0, 3);
 
   return (
-    <aside
-      data-tv-remote
-      className='fixed bottom-6 right-6 z-[80] w-[280px] rounded-2xl border border-white/10 bg-[#19191b] p-4 text-[#ededed]'
-    >
-      <div className='mb-4 flex items-center justify-between'>
-        <div>
-          <div className='text-xl font-medium'>虚拟遥控器</div>
-          <div className='mt-1 text-sm text-[#a1a1a6]'>F1 打开 / 关闭</div>
+    <TVLayout>
+      <section className='flex items-center justify-between gap-8 rounded-2xl border border-white/[0.08] bg-[#19191b] p-6 lg:p-8'>
+        <div className='min-w-0'>
+          <h1 className='text-4xl font-medium leading-tight lg:text-5xl'>
+            {heroTitle || title}
+          </h1>
+          <p className='mt-3 max-w-3xl text-xl leading-8 text-[#a1a1a6]'>
+            {heroSubtitle || subtitle}
+          </p>
+          <p className='mt-5 flex flex-wrap items-center gap-2 text-lg text-[#8d8d93]'>
+            方向键选片
+            <span aria-hidden='true' className='mx-1'>
+              ·
+            </span>
+            <kbd className='rounded border border-white/15 bg-[#232325] px-2 py-1 font-mono text-sm text-[#ededed]'>
+              OK
+            </kbd>
+            查看详情
+          </p>
         </div>
-        <RemoteButton
-          label='关闭遥控器'
-          onClick={() => setOpen(false)}
-          className='h-11 w-11'
-        >
-          <Power className='h-5 w-5' />
-        </RemoteButton>
-      </div>
+        <div aria-hidden='true' className='hidden shrink-0 gap-3 md:flex'>
+          {featured.map((item) => (
+            <img
+              key={item.id}
+              src={processImageUrl(item.poster || '')}
+              alt=''
+              width={96}
+              height={144}
+              className='h-36 w-24 rounded-lg bg-[#232325] object-cover'
+            />
+          ))}
+        </div>
+      </section>
 
-      <div className='grid grid-cols-3 gap-3'>
-        <RemoteButton
-          label='返回'
-          onClick={() => fireTVRemoteKey('back')}
-          className='h-14'
+      {loading ? (
+        <div
+          role='status'
+          className='mt-12 flex items-center justify-center gap-3 text-xl text-[#a1a1a6]'
         >
-          <RotateCcw className='h-6 w-6' />
-        </RemoteButton>
-        <RemoteButton
-          label='主页'
-          onClick={() => fireTVRemoteKey('home')}
-          className='h-14'
+          <Loader2
+            className='h-6 w-6 animate-spin motion-reduce:animate-none'
+            strokeWidth={1.5}
+            aria-hidden='true'
+          />{' '}
+          正在加载影片
+        </div>
+      ) : rows.length === 0 ? (
+        <div
+          role='status'
+          className='mt-8 rounded-2xl border border-white/[0.08] bg-[#19191b] p-8 text-xl text-[#a1a1a6]'
         >
-          <Home className='h-6 w-6' />
-        </RemoteButton>
-        <RemoteButton
-          label='菜单'
-          onClick={() => fireTVRemoteKey('menu')}
-          className='h-14'
-        >
-          <Menu className='h-6 w-6' />
-        </RemoteButton>
-
-        <div />
-        <RemoteButton
-          label='上'
-          onClick={() => fireTVRemoteKey('up')}
-          onRepeat={() => fireTVRemoteKey('up', true)}
-          repeatable
-          className='h-16'
-        >
-          <ChevronUp className='h-9 w-9' />
-        </RemoteButton>
-        <div />
-
-        <RemoteButton
-          label='左'
-          onClick={() => fireTVRemoteKey('left')}
-          onRepeat={() => fireTVRemoteKey('left', true)}
-          repeatable
-          className='h-16'
-        >
-          <ChevronLeft className='h-9 w-9' />
-        </RemoteButton>
-        <RemoteButton
-          label='确认'
-          onClick={() => fireTVRemoteKey('ok')}
-          className='h-16 bg-[#ededed] text-[#171717] hover:bg-white'
-        >
-          <CornerDownLeft className='h-8 w-8' />
-        </RemoteButton>
-        <RemoteButton
-          label='右'
-          onClick={() => fireTVRemoteKey('right')}
-          onRepeat={() => fireTVRemoteKey('right', true)}
-          repeatable
-          className='h-16'
-        >
-          <ChevronRight className='h-9 w-9' />
-        </RemoteButton>
-
-        <div />
-        <RemoteButton
-          label='下'
-          onClick={() => fireTVRemoteKey('down')}
-          onRepeat={() => fireTVRemoteKey('down', true)}
-          repeatable
-          className='h-16'
-        >
-          <ChevronDown className='h-9 w-9' />
-        </RemoteButton>
-        <div />
-      </div>
-
-      <div className='mt-4 border-t border-white/[0.08] pt-3 text-center text-sm text-[#a1a1a6]'>
-        方向键选片，确认打开，返回退出
-      </div>
-    </aside>
+          暂无影片，可以稍后再试或使用搜索选片
+        </div>
+      ) : (
+        rows.map((section) => <TVRow key={section.title} section={section} />)
+      )}
+    </TVLayout>
   );
 }
