@@ -26,43 +26,6 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
-// webOS WebView / older TV browsers may expose remote arrow keys through
-// keyCode/which (or Up/Down) instead of the standard ArrowUp/ArrowDown key.
-function getTVArrowDirection(
-  event: KeyboardEvent
-): 'up' | 'down' | 'left' | 'right' | null {
-  const key = event.key || event.code;
-  switch (key) {
-    case 'ArrowUp':
-    case 'Up':
-      return 'up';
-    case 'ArrowDown':
-    case 'Down':
-      return 'down';
-    case 'ArrowLeft':
-    case 'Left':
-      return 'left';
-    case 'ArrowRight':
-    case 'Right':
-      return 'right';
-    default:
-      break;
-  }
-
-  switch (event.keyCode || event.which) {
-    case 38:
-      return 'up';
-    case 40:
-      return 'down';
-    case 37:
-      return 'left';
-    case 39:
-      return 'right';
-    default:
-      return null;
-  }
-}
-
 function isVisible(element: HTMLElement) {
   const rect = element.getBoundingClientRect();
   const style = window.getComputedStyle(element);
@@ -268,6 +231,46 @@ function moveHorizontalRowFocus(
   return true;
 }
 
+function scrollFocusedElementIntoView(element: HTMLElement) {
+  const rect = element.getBoundingClientRect();
+  const header = document.querySelector('header');
+  const safeTop = header ? header.getBoundingClientRect().bottom + 24 : 24;
+  const safeBottom = window.innerHeight - 96;
+  let deltaY = 0;
+
+  if (rect.top < safeTop) {
+    deltaY = rect.top - safeTop;
+  } else if (rect.bottom > safeBottom) {
+    deltaY = rect.bottom - safeBottom;
+  }
+
+  if (deltaY === 0) return;
+
+  // Prefer the nearest real vertical scroller (for panels and embedded lists).
+  let parent = element.parentElement;
+  while (parent && parent !== document.body) {
+    const style = window.getComputedStyle(parent);
+    const canScrollY =
+      /(auto|scroll)/.test(style.overflowY) &&
+      parent.scrollHeight > parent.clientHeight;
+    if (canScrollY) {
+      parent.scrollTop += deltaY;
+      return;
+    }
+    parent = parent.parentElement;
+  }
+
+  // Older webOS WebViews can update :focus without reliably honoring
+  // scrollIntoView({ behavior: 'smooth' }). Move the document scroller directly.
+  const scroller =
+    document.scrollingElement || document.documentElement || document.body;
+  scroller.scrollTop += deltaY;
+  // Compatibility fallback for older WebKit-based TV browsers.
+  if (document.body && document.body !== scroller) {
+    document.body.scrollTop = scroller.scrollTop;
+  }
+}
+
 function focusElement(element: HTMLElement) {
   element.focus({ preventScroll: true });
 
@@ -277,24 +280,11 @@ function focusElement(element: HTMLElement) {
     )
   );
 
-  // 播放页浮层是 fixed/absolute，不能 scrollIntoView，否则会把全屏播放器滚出视口。
+  // Fixed player controls must not scroll the document. For ordinary page
+  // content, use direct scrollTop updates for compatibility with older webOS.
   if (!isInFixedChrome) {
-    element.scrollIntoView({
-      block: 'nearest',
-      inline: 'nearest',
-      behavior: 'smooth',
-    });
     window.requestAnimationFrame(() => {
-      const rect = element.getBoundingClientRect();
-      const header = document.querySelector('header');
-      const safeTop = header ? header.getBoundingClientRect().bottom + 24 : 24;
-      const safeBottom = window.innerHeight - 96;
-
-      if (rect.top < safeTop) {
-        window.scrollBy({ top: rect.top - safeTop, behavior: 'smooth' });
-      } else if (rect.bottom > safeBottom) {
-        window.scrollBy({ top: rect.bottom - safeBottom, behavior: 'smooth' });
-      }
+      if (element.isConnected) scrollFocusedElementIntoView(element);
     });
   } else {
     scrollIntoScrollableParent(element);
@@ -527,8 +517,12 @@ export default function TVVirtualRemote() {
       // 观看记录菜单自行处理方向、确认和返回，避免焦点跳到菜单外。
       if (document.querySelector('[data-tv-record-menu]')) return;
 
-      const arrowDirection = getTVArrowDirection(event);
-      if (arrowDirection) {
+      if (
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight'
+      ) {
         // 菜单隐藏时，方向键由播放页处理唤出菜单、快进或换台。
         const playerRoot = document.querySelector<HTMLElement>(
           '[data-tv-player-root]'
@@ -568,7 +562,12 @@ export default function TVVirtualRemote() {
         }
 
         event.preventDefault();
-        moveSpatialFocus(arrowDirection, lastFocusedRef.current);
+        const direction = event.key.replace('Arrow', '').toLowerCase() as
+          | 'up'
+          | 'down'
+          | 'left'
+          | 'right';
+        moveSpatialFocus(direction, lastFocusedRef.current);
         return;
       }
 
