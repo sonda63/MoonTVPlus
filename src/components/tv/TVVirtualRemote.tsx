@@ -26,6 +26,43 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+// webOS WebView / older TV browsers may expose remote arrow keys through
+// keyCode/which (or Up/Down) instead of the standard ArrowUp/ArrowDown key.
+function getTVArrowDirection(
+  event: KeyboardEvent
+): 'up' | 'down' | 'left' | 'right' | null {
+  const key = event.key || event.code;
+  switch (key) {
+    case 'ArrowUp':
+    case 'Up':
+      return 'up';
+    case 'ArrowDown':
+    case 'Down':
+      return 'down';
+    case 'ArrowLeft':
+    case 'Left':
+      return 'left';
+    case 'ArrowRight':
+    case 'Right':
+      return 'right';
+    default:
+      break;
+  }
+
+  switch (event.keyCode || event.which) {
+    case 38:
+      return 'up';
+    case 40:
+      return 'down';
+    case 37:
+      return 'left';
+    case 39:
+      return 'right';
+    default:
+      return null;
+  }
+}
+
 function isVisible(element: HTMLElement) {
   const rect = element.getBoundingClientRect();
   const style = window.getComputedStyle(element);
@@ -490,12 +527,8 @@ export default function TVVirtualRemote() {
       // 观看记录菜单自行处理方向、确认和返回，避免焦点跳到菜单外。
       if (document.querySelector('[data-tv-record-menu]')) return;
 
-      if (
-        event.key === 'ArrowUp' ||
-        event.key === 'ArrowDown' ||
-        event.key === 'ArrowLeft' ||
-        event.key === 'ArrowRight'
-      ) {
+      const arrowDirection = getTVArrowDirection(event);
+      if (arrowDirection) {
         // 菜单隐藏时，方向键由播放页处理唤出菜单、快进或换台。
         const playerRoot = document.querySelector<HTMLElement>(
           '[data-tv-player-root]'
@@ -535,12 +568,7 @@ export default function TVVirtualRemote() {
         }
 
         event.preventDefault();
-        const direction = event.key.replace('Arrow', '').toLowerCase() as
-          | 'up'
-          | 'down'
-          | 'left'
-          | 'right';
-        moveSpatialFocus(direction, lastFocusedRef.current);
+        moveSpatialFocus(arrowDirection, lastFocusedRef.current);
         return;
       }
 
